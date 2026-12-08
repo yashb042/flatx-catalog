@@ -4,6 +4,7 @@ on:
   workflow_dispatch:
   schedule:
     - cron: '17,47 * * * *'
+    - cron: '23 3 1 * *'
 
 permissions:
   contents: read
@@ -16,6 +17,7 @@ concurrency:
 
 jobs:
   catalog:
+    if: github.event.schedule != '23 3 1 * *'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment:
@@ -36,3 +38,21 @@ jobs:
           retention-days: 1
       - id: deploy
         uses: actions/deploy-pages@v4
+
+  record-scheduled-activity:
+    if: github.event.schedule == '23 3 1 * *'
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v6
+      - name: Record monthly repository activity
+        run: |
+          date -u +%Y-%m > .catalog-schedule-active
+          git add .catalog-schedule-active
+          if git diff --cached --quiet; then
+            exit 0
+          fi
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m 'Record monthly catalog schedule activity'
+          git push
