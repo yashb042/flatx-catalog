@@ -8,8 +8,6 @@ on:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
   group: flatx-catalog
@@ -20,24 +18,62 @@ jobs:
     if: github.event.schedule != '23 3 1 * *'
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    environment:
-      name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact_id }}
+      artifact-name: ${{ steps.artifact.outputs.name }}
     steps:
       - uses: actions/checkout@v6
-      - name: Configure Pages
-        uses: actions/configure-pages@v5
       - name: Import current FlatX listings
         run: |
           mkdir -p public
           python3 scripts/ingest_flatx.py --output public/listings.json
           touch public/.nojekyll
-      - uses: actions/upload-pages-artifact@v4
+      - id: artifact
+        run: echo "name=github-pages-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+      - id: upload
+        uses: actions/upload-pages-artifact@v4
         with:
+          name: ${{ steps.artifact.outputs.name }}
           path: public
           retention-days: 1
+
+  publish:
+    needs: catalog
+    runs-on: ubuntu-latest
+    timeout-minutes: 13
+    permissions:
+      actions: read
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - name: Wait for the uploaded artifact to be visible
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ needs.catalog.outputs.artifact-id }}
+          ARTIFACT_NAME: ${{ needs.catalog.outputs.artifact-name }}
+        run: |
+          if [ -z "$ARTIFACT_ID" ] || [ -z "$ARTIFACT_NAME" ]; then
+            echo "::error::The upload did not return Pages artifact metadata"
+            exit 1
+          fi
+          for attempt in {1..18}; do
+            visible_id=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" \
+              --method GET -f name="$ARTIFACT_NAME" --jq '.artifacts[] | select(.expired == false) | .id') || visible_id=
+            if [ "$visible_id" = "$ARTIFACT_ID" ]; then
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "::error::Pages artifact $ARTIFACT_NAME was not visible after 90 seconds"
+          exit 1
       - id: deploy
         uses: actions/deploy-pages@v4
+        with:
+          artifact_name: ${{ needs.catalog.outputs.artifact-name }}
 
   record-scheduled-activity:
     if: github.event.schedule == '23 3 1 * *'
